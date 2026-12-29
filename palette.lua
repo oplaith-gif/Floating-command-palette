@@ -10,6 +10,8 @@ local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local IconButton = require("ui/widget/iconbutton")
 local Button = require("ui/widget/button")
+local ConfirmBox = require("ui/widget/confirmbox")
+local GestureRange = require("ui/gesturerange")
 local RightContainer = require("ui/widget/container/rightcontainer")
 local LineWidget = require("ui/widget/linewidget")
 local FocusManager = require("ui/widget/focusmanager")
@@ -25,7 +27,6 @@ local util = require("util")
 local T = require("ffi/util").template
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
-local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local _ = require("gettext")
 
 local matcher = require("matcher")
@@ -109,6 +110,49 @@ local function entry_enabled(item)
         end
     end
     return true
+end
+
+local function help_for(item)
+    if item.help_text_func then
+        local ok, t = pcall(item.help_text_func)
+        if ok and t then
+            return t
+        end
+    end
+    return item.help_text
+end
+
+local function full_path(e)
+    return e.path and (e.path .. " › " .. e.text) or e.text
+end
+
+-- Path, current on/off state and KOReader's own help text, when it has one.
+local function describe(e)
+    local item = e._item
+    local lines = { full_path(e) }
+    if item.checked_func then
+        local ok, on = pcall(item.checked_func)
+        if ok then
+            lines[#lines + 1] = on and _("Currently: ON") or _("Currently: OFF")
+        end
+    end
+    lines[#lines + 1] = help_for(item) or _("KOReader provides no description for this entry.")
+    return table.concat(lines, "\n\n")
+end
+
+-- Toggles, choices and power actions ask before running.
+local function needs_confirm(e)
+    local item = e._item
+    if item.checked_func or item.checked ~= nil then
+        return true
+    end
+    local p = full_path(e)
+    for _, word in ipairs({ "Plugin", "Exit", "Restart", "Reboot", "Power off", "Reset", "Delete", "Clear", "Remove", "Update" }) do
+        if p:find(word, 1, true) then
+            return true
+        end
+    end
+    return false
 end
 
 --- Walk a menu_items tree and collect executable leaves.
@@ -324,7 +368,10 @@ function Palette.open(menu_items, on_close)
         return
     end
 
-    local screen_w, screen_h = Screen:getWidth(), Screen:getHeight()
+    local full_w, full_h = Screen:getWidth(), Screen:getHeight()
+    -- floating window: screen_w/screen_h are the window's inner size
+    local screen_w, screen_h = math.floor(full_w * 0.9), math.floor(full_h * 0.8)
+    local win_top = math.floor(full_h * 0.04)
     -- header row (close button) height, needed by the results menu sizing
     local header_height = Screen:scaleBySize(32) + 2 * Size.padding.small
     local current_first -- top filtered entry, executed by Enter
@@ -332,7 +379,7 @@ function Palette.open(menu_items, on_close)
     local results_menu
     local input_text -- assigned below, referenced by its own closures
 
-    local function run_entry(e)
+    local function execute_entry(e)
         -- frecency bookkeeping: bump count/last-use, persist in settings
         local key = entry_key(e)
         local u = usage[key] or { c = 0, t = 0 }
@@ -353,6 +400,21 @@ function Palette.open(menu_items, on_close)
                 timeout = 5,
             }))
         end
+    end
+
+    local function run_entry(e)
+        if not needs_confirm(e) then
+            execute_entry(e)
+            return
+        end
+        input_text:onCloseKeyboard()
+        UIManager:show(ConfirmBox:new({
+            text = describe(e),
+            ok_text = _("Run"),
+            ok_callback = function()
+                execute_entry(e)
+            end,
+        }))
     end
 
     local function build_result_items(filtered)
@@ -386,20 +448,7 @@ function Palette.open(menu_items, on_close)
                 _matched_ranges = match_ranges,
             }
             if e.path and e.path ~= e.text then
-                -- right-aligned small text; only the direct parent, a long
-                -- breadcrumb would overflow single_line and crash makeLine
-                local parent = e.path:match("([^›]+)%s*$")
-                -- a too-wide mandatory starves the item text (available_width
-                -- <= 0 crashes TextBoxWidget makeLine) - drop such labels
-                local m = TextWidget:new {
-                    text = parent,
-                    face = Font:getFace("infont"),
-                }
-                local mw = m:getWidth()
-                m:free()
-                if mw < content_width - 2 * Size.padding.fullscreen then
-                    items_entry.mandatory = parent
-                end
+                items_entry.text = e.text .. "  [" .. e.path .. "]"
             end
             table.insert(items, items_entry)
             if i >= MAX_RESULTS then
@@ -463,14 +512,22 @@ function Palette.open(menu_items, on_close)
         -- dynamic wrap: item height follows its text; cap is a safety net
         single_line = false,
         items_max_lines = 10,
-        items_per_page = 10,
-        items_font_size = Menu.getItemFontSize(10),
+        items_per_page = 7,
+        items_font_size = Menu.getItemFontSize(7),
         -- moderate side padding for our items only (left; right stays
         -- KOReader's default ~15px, visually identical)
         items_padding = Screen:scaleBySize(16),
         is_enable_shortcut = false,
         show_parent = modal,
     })
+    -- long-press explains an entry without running it
+    results_menu.onMenuHold = function(_self, item)
+        if item._entry then
+            input_text:onCloseKeyboard()
+            UIManager:show(InfoMessage:new({ text = describe(item._entry) }))
+        end
+        return true
+    end
     -- query letters must reach the input field, not execute items
     results_menu.key_events.SelectByShortCut = nil
 
@@ -626,7 +683,8 @@ function Palette.open(menu_items, on_close)
 
     local frame = FrameContainer:new({
         background = Blitbuffer.COLOR_WHITE,
-        bordersize = 0,
+        bordersize = Size.border.window,
+        radius = Size.radius.window,
         padding = 0,
         margin = 0,
         VerticalGroup:new({
@@ -646,10 +704,8 @@ function Palette.open(menu_items, on_close)
             results_menu,
         }),
     })
-    frame.dimen = Geom:new({ w = screen_w, h = screen_h })
-
     modal = InputContainer:new({
-        dimen = Geom:new({ w = screen_w, h = screen_h }),
+        dimen = Geom:new({ w = full_w, h = full_h }),
         name = "cmdpalette_modal",
     })
     -- Like InputDialog (inputdialog.lua:125): while the virtual keyboard is
@@ -743,11 +799,15 @@ function Palette.open(menu_items, on_close)
         if kb and kb.visible and kb.dimen and kb.dimen.h then
             kb_h = kb.dimen.h
         end
-        results_menu.height = math.max(base_menu_height - kb_h, min_menu_height)
+        -- only shrink by the part of the window the keyboard actually covers
+        local overlap = math.max(win_top + screen_h - (full_h - kb_h), 0)
+        results_menu.height = math.max(base_menu_height - overlap, min_menu_height)
         results_menu.dimen.h = results_menu.height
         results_menu.inner_dimen.h = results_menu.height - 2 * results_menu.border_size
         results_menu:_recalculateDimen()
         results_menu:updateItems()
+        -- repaint what's behind, so a shrinking window leaves no leftovers
+        UIManager:setDirty("all", "ui")
     end
     local orig_show_kbd = InputText.onShowKeyboard
     local orig_close_kbd = InputText.onCloseKeyboard
@@ -784,14 +844,28 @@ function Palette.open(menu_items, on_close)
             on_close()
         end
         UIManager:setDirty(nil, function()
-            return "flashui", Geom:new({ w = screen_w, h = screen_h })
+            return "flashui", Geom:new({ w = full_w, h = full_h })
         end)
     end
-    modal[1] = WidgetContainer:new({
-        align = "top",
-        dimen = Geom:new({ w = screen_w, h = screen_h }),
-        frame,
+    modal[1] = VerticalGroup:new({
+        align = "left",
+        VerticalSpan:new({ width = win_top }),
+        HorizontalGroup:new({
+            HorizontalSpan:new({ width = math.floor((full_w - screen_w) / 2) - Size.border.window }),
+            frame,
+        }),
     })
+    -- tap outside the window to close
+    modal.ges_events = {
+        TapOutside = {
+            GestureRange:new({ ges = "tap", range = Geom:new({ x = 0, y = 0, w = full_w, h = full_h }) }),
+        },
+    }
+    function modal:onTapOutside(_arg, ges)
+        if frame.dimen and ges.pos:notIntersectWith(frame.dimen) then
+            return self:onClose()
+        end
+    end
     results_menu.show_parent = modal
     input_text.parent = modal -- set after modal exists (nil at construction)
 

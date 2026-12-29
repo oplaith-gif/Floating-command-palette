@@ -9,6 +9,15 @@ Works on any KOReader platform, tested on PocketBook Verse Pro (PB634).
 ![Command palette on PocketBook PB634](docs/screenshot.png)
 ![Filtering for "night" with matched chars highlighted](docs/screenshot-filtering.png)
 
+## Changes in this fork (Floating Command Palette)
+
+- Opens as a floating window; tap outside it to close
+- Shows the menu path with each result
+- Asks for confirmation before toggles and actions such as restart or reset
+- Long-press a result to see its path, state and help text
+
+Based on [so1e1/koreader-command-palette](https://github.com/so1e1/koreader-command-palette) (MIT). Release downloads and screenshots from the original do not include these changes.
+
 ## Related
 
 - **[debugtools.koplugin](https://github.com/so1e1/debugtools.koplugin)** —
